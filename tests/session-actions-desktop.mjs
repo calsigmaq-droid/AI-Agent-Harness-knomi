@@ -26,6 +26,9 @@ for (const [chat, body] of [
   db.putMessage('me', chat.id, message('turn', 1, 0, 'user', body))
   db.setPref('workspace/me/' + chat.id, workspace)
 }
+db.putMessage('me', active.id, message('turn', 1, 1, 'assistant', 'branch point'))
+db.putMessage('me', active.id, message('later', 2, 0, 'user', 'later question'))
+db.putMessage('me', active.id, message('later', 2, 1, 'assistant', 'later answer'))
 db.pin('me', pinned.id)
 db.setPref('selected/me', active.id)
 db.close()
@@ -78,6 +81,9 @@ async function wait(check) {
 try {
   await launch()
   const editor = win.getByRole('textbox', { name: '给 knomi 发消息' })
+  assert.deepEqual(await win.locator('.assistant .message-actions').first().getByRole('button')
+    .evaluateAll(buttons => buttons.map(b => b.getAttribute('aria-label'))), ['复制消息', '导出此消息', '分支到新聊天'])
+  assert.equal(await button('分支到新聊天').count(), 2)
   await editor.fill('未发送的草稿')
   assert.equal(await row(pinned.id).locator('button[aria-haspopup=menu]').isVisible(), false)
   await hoverMenu(pinned.id)
@@ -169,8 +175,33 @@ try {
     restored.sessions.map((c) => c.title),
     ['接口交接记录']
   )
-  assert.deepEqual(errors, [])
   console.log('PASS · 英文键盘菜单、当前会话删除后回到新对话、重启持久化')
+
+  await row(pinned.id).locator('.session-link').click()
+  const composer = win.locator('.bottom-compose textarea')
+  async function send(text) {
+    await composer.fill(text)
+    await composer.press('Enter')
+    await wait(s => !s.busy && s.messages.some(m => m.role === 'user' && m.text === text) && s.messages.at(-1)?.role === 'assistant')
+  }
+  await send('list the project')
+  const prefix = (await state()).messages
+  await send('later question')
+  await button('Branch into new chat').first().click()
+  await wait(s => s.selected && s.selected !== pinned.id)
+  const branch = await state()
+  assert.deepEqual(branch.messages, prefix)
+  assert.equal(branch.workspace, workspace)
+  await send('branch follow-up')
+  await app.close()
+  await launch()
+  assert.equal((await state()).selected, branch.selected)
+  assert.ok((await state()).messages.some(m => m.text === 'branch follow-up'))
+  await row(pinned.id).locator('.session-link').click()
+  await wait(s => s.selected === pinned.id)
+  assert.ok(!(await state()).messages.some(m => m.text === 'branch follow-up'))
+  assert.deepEqual(errors, [])
+  console.log('PASS · 从指定回答分支、独立续聊并在重启后打开')
 } finally {
   await app?.close().catch(() => {})
 }

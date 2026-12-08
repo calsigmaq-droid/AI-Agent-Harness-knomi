@@ -1,12 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, readFile, realpath } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Desktop } from '../dist/desktop.js'
+import { Store } from '../dist/store.js'
 import { message } from '../dist/agent.js'
+import { fromBytes } from '../dist/attachments.js'
 import { decodeArchive } from '../dist/archive.js'
 
 async function fixture(t) {
@@ -133,4 +135,93 @@ test('a running chat can be shared as a snapshot and renamed, and can be deleted
   await d.stop()
   await d.act({ type: 'deleteSession', target: current, confirmed: true })
   assert.equal(d.state().selected, '')
+})
+
+test('branching at a reply inherits its full history, tool refs, checkpoint and project settings', async (t) => {
+  const { d, first, project } = await fixture(t)
+  const target = { owner: 'me', id: first.id }
+  await d.act({ type: 'workspace' })
+  await writeFile(join(project, 'sample.txt'), 'stored tool evidence')
+  await d.act({ type: 'memory', text: 'shared convention' })
+  await d.act({ type: 'permission', value: 'assist' })
+  await d.act({ type: 'saveModel', config: { id: 'fixture', model: 'fixture', baseURL: 'http://127.0.0.1:9001', apiKey: '' } })
+  const skill = d.skills.install('review.md', '# Review files\nRead the evidence.')
+  const attachment = fromBytes('note.txt', Buffer.from('attachment evidence'))
+  const requests = []
+  let toolRef
+  const call = (name, args) => ({ tool_calls: [{ index: 0, id: 'call', type: 'function', function: { name, arguments: JSON.stringify(args) } }] })
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    requests.push(JSON.parse(options.body))
+    const delta = [
+      call('read_file', { path: 'sample.txt' }), { content: 'first answer' }, { content: 'later answer' },
+      call('read_tool_result', { ref: toolRef }), { content: 'branch answer' }
+    ][requests.length - 1]
+    const frame = { choices: [{ delta, finish_reason: delta.tool_calls ? 'tool_calls' : 'stop' }],
+      usage: { prompt_tokens: requests.length * 100, completion_tokens: 5 } }
+    return new Response('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n')
+  })
+  async function send(text, extras = {}) {
+    await d.act({ type: 'send', text, ...extras })
+    for (let i = 0; i < 150 && d.state().busy; i++) await delay(10)
+    assert.equal(d.state().messages.at(-1).state, 'done')
+  }
+  await send('inspect sample', { attachments: [attachment], skill: skill.id })
+  const prefix = d.store.messages('me', first.id)
+  const answer = prefix.at(-1)
+  toolRef = prefix.find(m => m.role === 'tool' && !m.activity).id
+  const checkpoint = d.state().context
+  assert.equal(checkpoint.inputTokens, 200)
+  const library = d.library().directory
+  await send('later question')
+  const original = d.store.messages('me', first.id)
+  assert.equal(d.state().context.inputTokens, 300)
+  await assert.rejects(d.act({ type: 'branchSession', target, message: toolRef }), /找不到所选消息/)
+  await assert.rejects(d.act({ type: 'branchSession', target: { ...target, owner: 'other' }, message: answer.id }), /未找到会话/)
+  await d.act({ type: 'branchSession', target, message: answer.id })
+  const branch = d.state()
+  assert.notEqual(branch.selected, first.id)
+  assert.deepEqual(d.store.messages('me', branch.selected), prefix)
+  assert.deepEqual(branch.context, checkpoint)
+  assert.equal(branch.workspace, project)
+  assert.equal(d.library().directory, library)
+  assert.equal(branch.model, 'fixture')
+  assert.equal(branch.permission, 'assist')
+  assert.equal(branch.memory, 'shared convention')
+  await assert.rejects(d.act({ type: 'branchSession', target, message: answer.id }), /未找到会话/)
+  await send('continue here')
+  const input = JSON.stringify(requests[3].messages)
+  for (const text of ['first answer', 'attachment evidence', 'shared convention']) assert.ok(input.includes(text))
+  assert.ok(!input.includes('later question') && !input.includes('later answer'))
+  assert.equal(JSON.parse(requests[4].messages.at(-1).content).text, 'stored tool evidence')
+  assert.deepEqual(d.store.messages('me', first.id), original)
+  assert.equal(d.state().messages.at(-1).text, 'branch answer')
+})
+
+test('legacy chats branch at the exact message even with tied timestamps and a newer saved summary', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'knomi-legacy-branch-'))
+  const file = join(home, 'history.sqlite')
+  const store = new Store(file)
+  const source = store.createSession('me', 'Imported', 'demo')
+  const target = { owner: 'me', id: source.id }
+  for (const [id, role, position] of [['q', 'user', 0], ['b', 'assistant', 1], ['a', 'assistant', 1]]) {
+    store.putMessage('me', source.id, { ...message('same-turn', 1, position, role, id), id, at: 1 })
+  }
+  const context = { covered: 1, summary: 'includes b', signature: 'legacy', used: 80, limit: 8192, reserve: 1024 }
+  store.setPref('context/me/' + source.id, JSON.stringify(context))
+  store.setPref('selected/me', source.id)
+  store.close()
+  const legacy = new DatabaseSync(file)
+  legacy.exec('ALTER TABLE messages DROP COLUMN reply_context')
+  legacy.close()
+
+  const d = new Desktop(home, { emit() {} })
+  t.after(() => d.store.close())
+  await d.act({ type: 'branchSession', target, message: 'a' })
+  assert.deepEqual(d.state().messages.map(m => m.id), ['q', 'a'])
+  assert.equal(d.state().context, undefined)
+  assert.equal(d.state().workspace, '')
+  await d.act({ type: 'open', id: source.id })
+  await d.act({ type: 'branchSession', target, message: 'b' })
+  assert.deepEqual(d.state().messages.map(m => m.id), ['q', 'a', 'b'])
+  assert.deepEqual(d.state().context, context)
 })

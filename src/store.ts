@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import type { Archive, Message, Profile, Session, Transcript } from './types.js'
+import type { ContextInfo } from './features.js'
 import { AGENT_ID } from './types.js'
 
 export type HistoryScope = 'device' | 'account' | 'session' | 'message'
@@ -24,13 +25,27 @@ export class Store {
       CREATE TABLE IF NOT EXISTS messages(
         owner TEXT, session TEXT, id TEXT, turn TEXT NOT NULL, started INTEGER NOT NULL,
         position INTEGER NOT NULL, at INTEGER NOT NULL, role TEXT NOT NULL, state TEXT NOT NULL, text TEXT NOT NULL,
+        extras TEXT NOT NULL DEFAULT '{}', reply_context TEXT,
         PRIMARY KEY(owner,session,id), FOREIGN KEY(owner,session) REFERENCES sessions(owner,id));
       CREATE INDEX IF NOT EXISTS message_order ON messages(owner,session,started,turn,position);
       CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS memories(owner TEXT, workspace TEXT, text TEXT NOT NULL, PRIMARY KEY(owner,workspace));
       INSERT OR IGNORE INTO profiles VALUES ('me','me');
     `)
-    if(!this.db.prepare('PRAGMA table_info(messages)').all().some(c=>c.name==='extras')) this.db.exec("ALTER TABLE messages ADD COLUMN extras TEXT NOT NULL DEFAULT '{}'")
+    const columns = this.db.prepare('PRAGMA table_info(messages)').all()
+    if (!columns.some(c => c.name === 'extras')) this.db.exec("ALTER TABLE messages ADD COLUMN extras TEXT NOT NULL DEFAULT '{}'")
+    if (!columns.some(c => c.name === 'reply_context')) this.transaction(() => {
+      // Older databases kept only the latest context for each chat.
+      this.db.exec(`
+        ALTER TABLE messages ADD COLUMN reply_context TEXT;
+        UPDATE messages AS m SET reply_context=p.value FROM sessions AS s
+        JOIN preferences AS p ON p.key='context/' || s.owner || '/' || s.id
+        WHERE m.role='assistant' AND m.rowid=(
+          SELECT rowid FROM messages WHERE owner=s.owner AND session=s.id
+          ORDER BY started DESC,turn DESC,position DESC,at DESC,id DESC LIMIT 1
+        );
+      `)
+    })
     // Previous versions shared the draft workspace key with a possible imported session ID "draft".
     if (this.pref('migration/draftWorkspace/v1') !== '1') this.transaction(() => {
       this.db.exec(`
@@ -111,6 +126,27 @@ export class Store {
     return session
   }
 
+  branchSession(owner: string, source: Session, messageId: string, title: string) {
+    this.transaction(() => {
+      const end = this.db.prepare(`SELECT started,turn,position,at,id,reply_context FROM messages
+        WHERE owner=? AND session=? AND id=? AND role='assistant'`).get(owner, source.id, messageId)
+      if (!end) throw new Error('找不到所选消息')
+      const branch = this.createSession(owner, title, source.model)
+      // Use the transcript's ordering and preserve IDs so archived tool references still resolve.
+      this.db.prepare(`INSERT INTO messages(owner,session,id,turn,started,position,at,role,state,text,extras,reply_context)
+        SELECT owner,?,id,turn,started,position,at,role,state,text,extras,reply_context FROM messages
+        WHERE owner=? AND session=? AND (started,turn,position,at,id) <= (?,?,?,?,?)`)
+        .run(branch.id, owner, source.id, end.started, end.turn, end.position, end.at, end.id)
+      const copyPref = this.db.prepare('INSERT INTO preferences(key,value) SELECT ?,value FROM preferences WHERE key=?')
+      for (const kind of ['workspace', 'permission']) {
+        const prefix = kind + '/' + owner + '/'
+        copyPref.run(prefix + branch.id, prefix + source.id)
+      }
+      if (typeof end.reply_context === 'string') this.setPref('context/' + owner + '/' + branch.id, end.reply_context)
+      this.setPref('selected/' + owner, branch.id)
+    })
+  }
+
   pin(owner: string, id: string) {
     this.db.prepare('UPDATE sessions SET pinned=1-pinned WHERE owner=? AND id=?').run(owner,id)
   }
@@ -142,6 +178,15 @@ export class Store {
     const filter=projection==='model'?" AND (role!='tool' OR json_extract(extras,'$.activity') IS NULL)":''
     return this.db.prepare(`SELECT id,turn,started,position,at,role,state,${text} AS text,extras FROM messages WHERE owner=? AND session=?${filter} ORDER BY started,turn,position,at,id`)
       .all(owner,id).map(({extras,...row})=>({...row,...JSON.parse(String(extras))})) as Message[]
+  }
+
+  saveReplyContext(owner: string, session: string, reply: string, context: ContextInfo) {
+    const snapshot = JSON.stringify(context)
+    this.transaction(() => {
+      this.db.prepare('UPDATE messages SET reply_context=? WHERE owner=? AND session=? AND id=?')
+        .run(snapshot, owner, session, reply)
+      this.setPref('context/' + owner + '/' + session, snapshot)
+    })
   }
 
   putMessage(owner: string, session: string, m: Message) {

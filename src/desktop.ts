@@ -21,7 +21,7 @@ import {stat} from 'node:fs/promises'
 import {defaults,updateSettings,type AppSettings} from './preferences.js'
 import {WebResearch} from './web.js'
 import type {PublicPage} from './web-types.js'
-import {appMessage} from './locale.js'
+import {appMessage,translate} from './locale.js'
 
 export interface DesktopIO {
   chooseFolder(): Promise<string | undefined>
@@ -183,7 +183,7 @@ export class Desktop {
         }
       },
       onContext:(context:ContextInfo)=>{
-        this.store.setPref('context/'+owner+'/'+session,JSON.stringify(context))
+        this.store.saveReplyContext(owner,session,reply.id,context)
         if(visible())this.io.emit({kind:'context',session,context})
       }
     }
@@ -282,6 +282,15 @@ export class Desktop {
         else this.store.pin(this.owner,command.id)
         break
       case 'profile': this.switchTo(command.id); break
+      case 'branchSession': {
+        const source = this.targetSession(command.target)
+        if (source.id !== this.selected) throw new Error('未找到会话')
+        if ([...this.traces.values()].some(t => t.owner === this.owner && t.session === source.id && t.reply.id === command.message))
+          throw new Error('请先停止本轮生成')
+        const title = translate(this.settings.language, '分支 · {title}', { title: source.title })
+        this.store.branchSession(this.owner, source, command.message, title)
+        break
+      }
       case 'renameSession': {
         const session = this.targetSession(command.target)
         this.store.renameSession(this.owner, session.id, command.title)

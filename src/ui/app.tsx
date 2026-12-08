@@ -13,7 +13,7 @@ import {usePaneLayout} from './pane-layout.js'
 import { createRoot } from 'react-dom/client'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { ArrowDownToLine, ArrowUp, BookOpen, Check, ChevronDown, ChevronRight, ChevronsUpDown, Code2, Copy,
+import { ArrowDownToLine, ArrowUp, BookOpen, Check, ChevronDown, ChevronRight, ChevronsUpDown, Code2, Copy, GitBranch,
   Database, FileCode2, FolderClosed, FolderOpen, FolderTree, HardDrive, MessageSquare, PanelLeft,
   Plus, Search, Settings2, SlidersHorizontal, Square, Terminal, Waypoints, X,Layers,CalendarClock,Globe,FolderArchive,Paperclip,ShieldCheck,PanelBottomClose,PanelBottomOpen,Image as ImageIcon } from 'lucide-react'
 import type { Command, Snapshot } from '../bridge.js'
@@ -268,7 +268,12 @@ function App() {
         <span className="thinking">{ui('正在生成…')}</span>}</div>
       <div className="message-actions">{m.state!=='done'&&<small>{ui(m.state==='error'?'请求失败':'已中断')}</small>}
         <IconButton label={ui('复制消息')} onClick={()=>void navigator.clipboard.writeText(m.text).then(()=>setNotice(ui('已复制')),()=>setNotice(ui('无法访问剪贴板')))}><Copy size={13}/></IconButton>
-        <IconButton label={ui('导出此消息')} disabled={busy} onClick={()=>downloadMessage(m.id)}><ArrowDownToLine size={14}/></IconButton></div>
+        <IconButton label={ui('导出此消息')} disabled={busy} onClick={()=>downloadMessage(m.id)}><ArrowDownToLine size={14}/></IconButton>
+        {m.role==='assistant'&&<IconButton label={ui('分支到新聊天')} disabled={busy||!!state.liveTurns[m.turn]}
+          onClick={()=>void act({type:'branchSession',target:{owner:state.profile.id,id:state.selected},message:m.id})}>
+          <GitBranch size={14}/>
+        </IconButton>}
+      </div>
     </article>
   }
   return <LanguageContext.Provider value={language}><div className={'shell' + (collapsed ? ' collapsed' : '')+(panes.dragging?' resizing':'')} style={panes.style}>

@@ -149,6 +149,8 @@ const english: Record<string, string> = {
   对话消息: 'Chat messages',
   已完成: 'Complete',
   导出此消息: 'Export message',
+  分支到新聊天: 'Branch into new chat',
+  '分支 · {title}': 'Branch · {title}',
   '正在生成…': 'Generating…',
   请求失败: 'Request failed',
   已中断: 'Interrupted',

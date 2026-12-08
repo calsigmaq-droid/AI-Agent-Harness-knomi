@@ -39,6 +39,7 @@ export type Command =
   | { type:'deleteProject'; target:ProjectTarget; confirmed:true; sessionIds:string[] }
   | { type: 'open' | 'pin' | 'model' | 'profile'; id: string }
   | { type: 'shareSession'; target: SessionTarget }
+  | { type: 'branchSession'; target: SessionTarget; message: string }
   | { type: 'renameSession'; target: SessionTarget; title: string }
   | { type: 'deleteSession'; target: SessionTarget; confirmed: true }
   | { type: 'createProfile'; name: string }
