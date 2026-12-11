@@ -1,8 +1,8 @@
-# knomi
+# AI Agent Harness-knomi
 
 简体中文 · [English](README.en.md)
 
-**Know me. Know my work.** knomi 是一个让项目知识留在本机的桌面 coding agent。
+**Know me. Know my work.** 本仓库基于 [knomi](https://github.com/calsigmaq-droid/knomi) 分支演进，在保留原有桌面 coding agent、项目知识图谱与本地记忆能力的基础上，新增了基于 `knomi.plugin/v1` 协议的本地插件扩展架构（支持桌面端与 CLI 双形态）。
 
 | 开发者 | 联系邮箱 |
 | --- | --- |
@@ -22,7 +22,14 @@
 
 ```sh
 npm ci
+npm run build
 npm start
+```
+
+也可以直接使用本地 CLI 管理与运行插件（无需图形界面）：
+
+```sh
+npm run cli -- --help
 ```
 
 ### 开始第一次对话
@@ -40,6 +47,184 @@ npm start
 3. 点 **保存并使用**，然后在输入框右下角确认模型名称。也可以在启动 knomi 的环境中设置 `DEEPSEEK_API_KEY`，供官方 DeepSeek 地址使用。[配置示例](config.example.json) · [DeepSeek 官方文档](https://api-docs.deepseek.com/zh-cn/)
 
 knomi 当前是本地应用。SQLite 保存聊天与档案，模型配置保存在本机用户目录。选择远程模型后，当前请求所需的文本、附件及工具结果会发送至该服务。在线登录、云同步与 Skill 市场的服务端尚未上线。
+
+## 插件系统使用教程与用例
+
+`AI Agent Harness-knomi` 通过独立的子进程插件协议（`knomi.plugin/v1`，JSON-RPC 2.0 over stdio）扩展宿主能力。宿主本身不硬编码具体插件业务，所有插件均以独立目录形式安装到 `$KNOMI_HOME/plugins/`，声明最小权限并在崩溃时与主进程隔离。
+
+一套插件一次安装后，可同时在三个入口生效：
+
+- **桌面端「插件」页面**：点击左上角侧栏 **插件**，可视化安装本地插件或仓库内置示例、查看详情与日志、按 Schema 表单修改配置、启停插件，以及交互式运行命令和工具。
+- **本地 CLI（`npm run cli` / `knomi`）**：适合终端脚本、CI 预检与无图形界面的本地开发调试。
+- **对话回合自动注入**：已启用插件的工具（统一命名为 `plugin__<id>__<tool>`）、提示词片段和生命周期钩子（`beforeTurn` / `beforeToolCall` / `afterToolCall` / `afterTurn`）会自动接入模型循环；在对话框中也可直接发送 `/plugin <id> <command>`，即使处于「本地演示」模式也可运行。
+
+### 随仓提供的两个差异化插件
+
+为了验证宿主扩展机制并非把功能写死在主程序中，本仓库在 `plugins/` 目录下提供了两个实现方式和职责截然不同的插件：
+
+| 维度 | `git-inspector`（只读外部工具型） | `code-guard`（主动拦截与宿主反向调用型） |
+| --- | --- | --- |
+| 扩展目标 | 补齐 knomi 默认忽略 `.git` 目录导致缺少版本控制视野的空白 | 在模型修改源码前实施安全护栏，并将扫描报告经审批写入项目笔记 |
+| 核心机制 | 仅允许只读 `git` 子命令白名单，注册 4 个工具 + 1 个摘要命令 + 动态分支提示词 | 不启动任何外部子命令；全部文件读取与落盘均走宿主反向 RPC，并挂载 `beforeToolCall` / `afterToolCall` 钩子 |
+| 权限声明 | `workspace:read`、`exec:git` | `workspace:read`、`library:write`、`hooks:beforeToolCall`、`hooks:afterToolCall` |
+| 典型输出 | 分支状态、Diff、提交历史、行级 Blame、Markdown 变更摘要 | 实时阻断高危写入、工作区规范扫描、带原生 Diff 审批的审计笔记 |
+
+更多协议细节与源码说明见 [插件协议规范](docs/plugin-protocol.md)、[技术设计方案](docs/plugin-technical-design.md)、[git-inspector 说明](plugins/git-inspector/README.md) 与 [code-guard 说明](plugins/code-guard/README.md)。
+
+### 教程一：在桌面端安装、配置并运行插件
+
+1. 启动桌面端 `npm start`，在左侧导航栏点击 **插件**。
+2. 在页面顶部的 **仓库内置示例插件** 区域，点击 `git-inspector` 和 `code-guard` 右侧的 **安装**；如果要加载你自己的插件目录，点击右上角 **安装本地插件** 并选择包含 `knomi-plugin.json` 的文件夹。
+3. 点击任意插件卡片上的 **查看详情**，可以核对插件声明的权限、注册工具名、快捷命令、生命周期钩子和最近运行日志。
+4. 点击 **配置**，桌面端会根据插件清单中的 `configSchema` 自动渲染表单：
+   - 在 `git-inspector` 中将 `maxCommits` 设为 `10`、`defaultBaseBranch` 设为 `main`。
+   - 在 `code-guard` 中开启 `blockSecretWrites`，并在 `forbiddenPatterns` 中按行追加团队禁用规则（如 `eval\(`、`console\.debug\(`）。
+5. 点击卡片上的 **运行**，选择目标命令（例如 `change-brief` 或 `audit-report`）并填写 JSON 参数即可立即执行。若执行 `code-guard` 的 `audit-report` 并传入 `{"saveToLibrary": true}`，宿主会自动弹出原生 Diff 审批卡片，确认后才写入项目笔记 `files/code-guard-report.md`。
+6. 需要临时关闭某插件时，直接点击 **停用**，该插件子进程立即停止，其工具与钩子不再进入后续对话。
+
+### 教程二：使用 CLI 管理插件（安装、查看、配置、启停与执行）
+
+先执行一次构建，确保 `dist/cli.js` 和 `dist/plugin-sdk.js` 已生成：
+
+```sh
+npm run build
+```
+
+按以下顺序完成全流程操作（开发调试自己的插件时可追加 `--link` 以软链接方式安装，修改代码后无需重新复制）：
+
+```sh
+# 1. 安装两个插件
+npm run cli -- plugin install ./plugins/git-inspector
+npm run cli -- plugin install ./plugins/code-guard --link
+
+# 2. 列出已安装插件及运行状态
+npm run cli -- plugin list
+
+# 3. 查看插件权限、工具、命令、钩子与当前配置
+npm run cli -- plugin inspect git-inspector
+npm run cli -- plugin inspect code-guard
+
+# 4. 修改并查看配置（自动校验 configSchema；secret 字段展示时脱敏）
+npm run cli -- plugin config set git-inspector maxCommits 10
+npm run cli -- plugin config show git-inspector
+
+# 5. 直接运行插件快捷命令或工具
+npm run cli -- plugin run git-inspector change-brief --workspace .
+npm run cli -- plugin run code-guard audit-report --workspace .
+npm run cli -- plugin run git-inspector git_status --tool --workspace .
+
+# 6. 停用、重新启用与卸载
+npm run cli -- plugin disable code-guard
+npm run cli -- plugin enable code-guard
+npm run cli -- plugin uninstall code-guard
+```
+
+### 典型用例演示
+
+#### 用例 1：代码评审前一键生成分支变更摘要（`git-inspector`）
+
+在桌面端对话输入框输入 `/plugin git-inspector change-brief`，或在终端运行：
+
+```sh
+npm run cli -- plugin run git-inspector change-brief --workspace .
+```
+
+实测输出（直接读取当前仓库工作区与 Git 历史）：
+
+```markdown
+# Git 变更摘要
+
+- 当前分支：`feat/plugin-harness`
+- 默认基准分支：`main`
+- 暂存改动：0 项
+- 未暂存改动：11 项
+- 未跟踪文件：10 项
+
+## 未暂存 Diff 统计
+...
+## 最近 10 条提交
+- `6c80f9d` (2026-12-08 · caishiqian) Add branching into a new chat from an assistant reply
+```
+
+接入远程模型后，还可以直接在聊天中问：“对比当前分支和 `main` 的未暂存改动，解释 `src/agent.ts` 为什么新增了钩子逻辑”。模型会自动调用 `plugin__git_inspector__git_status`、`plugin__git_inspector__git_diff` 与 `plugin__git_inspector__git_blame_range` 获取证据。
+
+#### 用例 2：写入前自动拦截硬编码密钥与危险 API（`code-guard`）
+
+启用 `code-guard` 后，每当模型调用内置 `write_file` 准备修改工作区文件，宿主都会先触发 `beforeToolCall` 钩子。可以用 CLI 直接演练拦截效果：
+
+```sh
+npm run cli -- plugin test-hook beforeToolCall --workspace . \
+  --payload '{"tool":"write_file","args":{"path":"demo.ts","content":"const key = \"sk-1234567890abcdefghijklmno\""}}'
+```
+
+实测返回：
+
+```json
+{
+  "blocked": {
+    "pluginId": "code-guard",
+    "reason": "写入 demo.ts 被安全策略拒绝：第 1 行命中规则「API Secret Key (sk-...)」（共 1 处违规）。"
+  },
+  "notes": [],
+  "promptAdditions": []
+}
+```
+
+在真实 Agent 对话回合中，该写入会被宿主直接中止且不会落盘；拦截原因会作为工具结果返回给模型，促使模型改用环境变量后重新发起写入。安全写入完成后，`afterToolCall` 钩子还会自动附带提醒，建议运行测试核验改动。
+
+#### 用例 3：生成工作区规范审计报告并经审批归档到项目笔记（`code-guard`）
+
+在终端或桌面端运行 `audit-report` 并开启保存选项：
+
+```sh
+npm run cli -- plugin run code-guard audit-report --workspace . \
+  --args '{"saveToLibrary": true}' --approve-writes
+```
+
+插件先通过 `host/workspace.list` 和 `host/workspace.read` 逐个检查白名单后缀的源码文件，汇总疑似密钥、禁用正则、TODO/FIXME 技术债与超大文件；随后调用 `host/library.writeNote`。在桌面端该写入会触发原生 Diff 审批卡片，CLI 下需显式传入 `--approve-writes` 才会写入 `files/code-guard-report.md`，确保插件无法绕过宿主安全边界静默改写文件。
+
+### 开发你自己的插件（3 分钟上手）
+
+新建任意目录（如 `my-plugin/`），放入清单 `knomi-plugin.json` 与入口文件 `index.mjs`：
+
+```json
+{
+  "protocolVersion": "1.0",
+  "id": "line-counter",
+  "name": "代码行数统计",
+  "version": "1.0.0",
+  "description": "统计工作区指定文件的行数",
+  "entry": "index.mjs",
+  "permissions": ["workspace:read"],
+  "capabilities": { "tools": true, "commands": true }
+}
+```
+
+```js
+const { definePlugin, servePlugin } = await import(process.env.KNOMI_PLUGIN_SDK)
+
+servePlugin(
+  definePlugin({
+    tools: {
+      count_lines: {
+        description: 'Count lines of a workspace file.',
+        parameters: {
+          type: 'object',
+          required: ['path'],
+          properties: { path: { type: 'string' } },
+          additionalProperties: false
+        },
+        async handler(args, ctx) {
+          const content = await ctx.host.workspaceRead(String(args.path))
+          return { path: args.path, lines: content.split(/\r?\n/).length }
+        }
+      }
+    }
+  })
+)
+```
+
+通过 `npm run cli -- plugin install ./my-plugin --link` 或桌面端 **安装本地插件** 即可加载。完整的协议消息、权限表与非 Node.js 运行时说明见 [docs/plugin-protocol.md](docs/plugin-protocol.md)。
 
 ## 一张人和 agent 都能读的项目图
 
@@ -120,19 +305,23 @@ knomi 当前是本地应用。SQLite 保存聊天与档案，模型配置保存�
 
 ```text
 src/main.ts, preload.cts    Electron 窗口、IPC 与原生对话框
-src/ui/                    React 对话界面、图谱、浏览器和设置
-src/agent.ts, provider.ts  模型回合、SSE 流与工具调用
+src/ui/                    React 对话界面、插件管理、图谱、浏览器和设置
+src/agent.ts, provider.ts  模型回合、SSE 流、插件钩子与工具调用
+src/plugin-*.ts            插件协议类型、SDK、子进程通信与生命周期管理
+src/cli.ts                 本地无界面 CLI（插件管理与回合执行）
 src/context.ts, store.ts   上下文预算、摘要与本地记录
 src/project-scan.ts        从工程提取入口和依赖证据
 src/library.ts             项目资料、图谱版本和 Markdown 生成
+plugins/                   两个独立示例插件（git-inspector、code-guard）
 extensions/                内置 Skill 与便携知识图谱示例
-tests/                     核心回归和真实桌面窗口测试
+tests/                     核心回归、插件隔离与 CLI/Agent 端到端测试
 scripts/, docs/            构建、分发、设计记录与实机截图
 ```
 
 | 命令 | 用途 |
 | --- | --- |
-| `npm test` | 编译 TypeScript，构建渲染进程，运行核心测试 |
+| `npm test` | 编译 TypeScript，构建主进程/CLI/SDK/渲染进程，运行全部回归与插件测试 |
+| `npm run cli -- <args>` | 运行本地插件与对话 CLI |
 | `npm run test:desktop` | 在有图形会话的机器上使用临时档案运行 Electron 端到端测试 |
 | `npm run package` | 为当前系统和架构生成桌面应用；另可指定 `win32 x64`、`linux x64` 或 `darwin arm64` |
 

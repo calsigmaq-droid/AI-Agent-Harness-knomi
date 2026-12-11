@@ -1,8 +1,8 @@
-# knomi
+# AI Agent Harness-knomi
 
 [简体中文](README.md) · English
 
-**Know me. Know my work.** knomi is a desktop coding agent that keeps project knowledge on your machine.
+**Know me. Know my work.** Forked from [knomi](https://github.com/calsigmaq-droid/knomi), this repository preserves the original desktop coding agent, project knowledge graph, and local memory workbench while adding an extensible local plugin harness (`knomi.plugin/v1`) across both the Desktop UI and CLI.
 
 | Developer | Contact email |
 | --- | --- |
@@ -22,7 +22,14 @@ Install **Node.js 22.16 or later** and npm. From the source checkout, run the fo
 
 ```sh
 npm ci
+npm run build
 npm start
+```
+
+You can also manage and run plugins directly from the local CLI without a graphical session:
+
+```sh
+npm run cli -- --help
 ```
 
 ### Start your first conversation
@@ -40,6 +47,81 @@ To ask open-ended questions about the code, connect your own model API.
 3. Choose **Save and use** and check the model selector in the composer. The official DeepSeek endpoint can also use `DEEPSEEK_API_KEY` from the environment that starts knomi. [Example configuration](config.example.json) · [DeepSeek documentation](https://api-docs.deepseek.com/)
 
 knomi currently runs locally. SQLite holds conversations and profiles, and model credentials are stored in your local user-data directory. A remote model receives the context, attachments and tool results needed for the request you send. The online sign-in, cloud sync and Skill marketplace services are pending.
+
+## Plugin system tutorial and use cases
+
+`AI Agent Harness-knomi` extends the host through an isolated child-process protocol (`knomi.plugin/v1`, JSON-RPC 2.0 over stdio). Plugin logic lives outside the core host. Installed plugins are stored under `$KNOMI_HOME/plugins/`, declare explicit minimal permissions, and fail in isolation without crashing the host.
+
+Once installed, a plugin is available across three surfaces:
+
+- **Desktop Plugins view**: Open **Plugins** from the sidebar to install local directories or bundled examples, inspect permissions/tools/commands/hooks/logs, edit schema-generated config forms, toggle plugins on/off, and run commands or tools interactively.
+- **Local CLI (`npm run cli` / `knomi`)**: Manage plugins, test lifecycle hooks, and execute commands or agent turns from scripts or headless terminals.
+- **Live Agent loop**: Enabled plugins automatically contribute qualified tools (`plugin__<id>__<tool>`), dynamic system prompt fragments, and lifecycle hooks (`beforeTurn`, `beforeToolCall`, `afterToolCall`, `afterTurn`). You can also trigger commands directly in chat with `/plugin <id> <command>` even in Local demo mode.
+
+### Two substantively distinct bundled plugins
+
+To prove that the plugin protocol genuinely extends the host instead of hardcoding features into `src/`, the repository ships two plugins under `plugins/` with contrasting architectures:
+
+| Aspect | `git-inspector` (read-only external tool wrapper) | `code-guard` (active policy hook & host-RPC plugin) |
+| --- | --- | --- |
+| Capability gap solved | Knomi's built-in workspace excludes `.git` by design; `git-inspector` adds VCS visibility without changing host code | Enforces secret/policy guardrails before model file writes and writes audit notes through host approval |
+| Architecture | Runs allowlisted read-only `git` subcommands; exposes 4 tools, 1 command, and a dynamic branch prompt fragment | Spawns no external commands; performs all file reads and note writes through reverse Host RPCs and registers `beforeToolCall` / `afterToolCall` hooks |
+| Declared permissions | `workspace:read`, `exec:git` | `workspace:read`, `library:write`, `hooks:beforeToolCall`, `hooks:afterToolCall` |
+| Typical output | Branch status, diffs, commit history, line-range blame, Markdown change brief | Blocked unsafe writes, workspace audit scan, approval-backed Markdown report |
+
+See [docs/plugin-protocol.md](docs/plugin-protocol.md), [docs/plugin-technical-design.md](docs/plugin-technical-design.md), [plugins/git-inspector/README.md](plugins/git-inspector/README.md), and [plugins/code-guard/README.md](plugins/code-guard/README.md) for protocol and plugin details.
+
+### Tutorial 1: Manage and run plugins in the Desktop UI
+
+1. Run `npm start` and click **Plugins** in the left navigation bar.
+2. Click **Install** next to `git-inspector` and `code-guard` under the bundled examples section, or click **Install local plugin** to pick any folder containing `knomi-plugin.json`.
+3. Click **Inspect details** on a plugin card to verify its permissions, registered tools, commands, hooks, and recent stderr/host logs.
+4. Click **Configure** to edit plugin settings rendered directly from `configSchema` (for example, set `maxCommits` in `git-inspector` or add custom regexes to `forbiddenPatterns` in `code-guard`).
+5. Click **Run** to execute a command or tool immediately. Running `code-guard` `audit-report` with `{"saveToLibrary": true}` routes the write through Knomi's native Diff approval dialog before writing `files/code-guard-report.md`.
+6. Click **Disable** at any time to terminate the plugin child process and remove its tools and hooks from subsequent turns.
+
+### Tutorial 2: Manage and run plugins from the CLI
+
+```sh
+npm run build
+
+# 1. Install both plugins (--link symlinks a local plugin during development)
+npm run cli -- plugin install ./plugins/git-inspector
+npm run cli -- plugin install ./plugins/code-guard --link
+
+# 2. List and inspect installed plugins
+npm run cli -- plugin list
+npm run cli -- plugin inspect git-inspector
+
+# 3. Configure and verify schema-validated settings
+npm run cli -- plugin config set git-inspector maxCommits 10
+npm run cli -- plugin config show git-inspector
+
+# 4. Run plugin commands and tools
+npm run cli -- plugin run git-inspector change-brief --workspace .
+npm run cli -- plugin run code-guard audit-report --workspace .
+npm run cli -- plugin run git-inspector git_status --tool --workspace .
+
+# 5. Toggle and uninstall
+npm run cli -- plugin disable code-guard
+npm run cli -- plugin enable code-guard
+npm run cli -- plugin uninstall code-guard
+```
+
+### Concrete use cases
+
+1. **Pre-review change brief (`git-inspector`)**: Run `/plugin git-inspector change-brief` in chat or `npm run cli -- plugin run git-inspector change-brief --workspace .` to generate a Markdown summary of the current branch, staged/unstaged diff stats, and recent commits. With a remote model connected, ask it to review your uncommitted changes and it will call `plugin__git_inspector__git_status`, `git_diff`, and `git_blame_range` automatically.
+2. **Blocking leaked secrets before `write_file` (`code-guard`)**: Test the `beforeToolCall` hook directly from the CLI:
+   ```sh
+   npm run cli -- plugin test-hook beforeToolCall --workspace . \
+     --payload '{"tool":"write_file","args":{"path":"demo.ts","content":"const key = \"sk-1234567890abcdefghijklmno\""}}'
+   ```
+   The hook returns a `blocked` decision naming the matched rule and line number. During an Agent turn, the write is aborted before touching disk and the reason is fed back to the model so it can rewrite the file safely.
+3. **Approval-gated workspace audit report (`code-guard`)**: Run `npm run cli -- plugin run code-guard audit-report --workspace . --args '{"saveToLibrary": true}' --approve-writes` (or approve the Diff card in Desktop) to scan source files via `host/workspace.*` and archive the Markdown report under `files/code-guard-report.md`.
+
+### Author a custom plugin
+
+Create a folder with `knomi-plugin.json` and `index.mjs`, import the zero-dependency SDK via `process.env.KNOMI_PLUGIN_SDK` (or `knomi/plugin-sdk`), call `servePlugin(definePlugin({ tools, commands, hooks, promptContributor }))`, and install it with `npm run cli -- plugin install ./my-plugin --link`. Full protocol details are documented in [docs/plugin-protocol.md](docs/plugin-protocol.md).
 
 ## A project graph for people and agents
 
@@ -112,19 +194,23 @@ A teammate can merge a knomi archive into their own local profile, select their 
 
 ```text
 src/main.ts, preload.cts    Electron windows, IPC and native dialogs
-src/ui/                    React chat, project graph, browser and settings
-src/agent.ts, provider.ts  Agent loop, streaming responses and tool calls
+src/ui/                    React chat, plugin manager, project graph, browser and settings
+src/agent.ts, provider.ts  Agent loop, streaming responses, plugin hooks and tool calls
+src/plugin-*.ts            Plugin protocol types, SDK, stdio process client and manager
+src/cli.ts                 Headless local CLI for plugin management and turns
 src/context.ts, store.ts   Context budgeting, compaction and local history
 src/project-scan.ts        Evidence from manifests and module references
 src/library.ts             Project files, graph revisions and Markdown notes
+plugins/                   Two bundled example plugins (git-inspector, code-guard)
 extensions/                The built-in Skill and portable graph example
-tests/                     Core regression and desktop end-to-end tests
+tests/                     Core regression, plugin isolation and CLI/Agent tests
 scripts/, docs/            Build, distribution, design notes and screenshots
 ```
 
 | Command | Purpose |
 | --- | --- |
-| `npm test` | Type-check, build and run core regression tests |
+| `npm test` | Type-check, build (desktop, CLI, SDK, renderer) and run all regression & plugin tests |
+| `npm run cli -- <args>` | Run the local plugin & turn CLI |
 | `npm run test:desktop` | Run Electron end-to-end checks in temporary profiles on a graphical desktop |
 | `npm run package` | Package the current OS and architecture. Targets also accept `win32 x64`, `linux x64` or `darwin arm64` |
 
