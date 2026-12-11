@@ -1,0 +1,52 @@
+{
+  "protocolVersion": "1.0",
+  "id": "git-inspector",
+  "name": "Git 仓库洞察",
+  "version": "1.0.0",
+  "description": "通过只读 Git 查询为宿主补齐分支状态、差异对比、提交历史与逐行归属能力。",
+  "author": "knomi-examples",
+  "entry": "index.mjs",
+  "permissions": [
+    "workspace:read",
+    "exec:git"
+  ],
+  "capabilities": {
+    "tools": true,
+    "commands": true,
+    "hooks": [],
+    "promptContributor": true
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "maxCommits": {
+        "type": "integer",
+        "title": "默认提交查询条数",
+        "description": "git_log 与 change-brief 最多返回的提交记录条数。",
+        "default": 20,
+        "minimum": 1,
+        "maximum": 100
+      },
+      "maxDiffChars": {
+        "type": "integer",
+        "title": "Diff 输出字符上限",
+        "description": "单次 git_diff 返回的最大字符数，超出部分自动截断。",
+        "default": 12000,
+        "minimum": 1000,
+        "maximum": 64000
+      },
+      "includeUntracked": {
+        "type": "boolean",
+        "title": "包含未跟踪文件",
+        "description": "在 git_status 与变更摘要中列出未跟踪的新文件。",
+        "default": true
+      },
+      "defaultBaseBranch": {
+        "type": "string",
+        "title": "默认基准分支",
+        "description": "对比提交范围时默认使用的基准分支名称。",
+        "default": "main"
+      }
+    }
+  }
+}

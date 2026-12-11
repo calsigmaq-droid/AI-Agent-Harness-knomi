@@ -1,0 +1,67 @@
+{
+  "protocolVersion": "1.0",
+  "id": "code-guard",
+  "name": "代码安全护栏与规范审计",
+  "version": "1.0.0",
+  "description": "在工具写入前拦截疑似密钥与团队禁用模式，并提供通过宿主 RPC 驱动的工作区合规扫描与审计报告生成。",
+  "author": "knomi-examples",
+  "entry": "index.mjs",
+  "permissions": [
+    "workspace:read",
+    "library:write",
+    "hooks:beforeToolCall",
+    "hooks:afterToolCall"
+  ],
+  "capabilities": {
+    "tools": true,
+    "commands": true,
+    "hooks": [
+      "beforeToolCall",
+      "afterToolCall"
+    ],
+    "promptContributor": true
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "blockSecretWrites": {
+        "type": "boolean",
+        "title": "拦截包含疑似密钥的文件写入",
+        "description": "启用后，beforeToolCall 钩子会阻断包含 API Key、私钥或令牌的 write_file 调用。",
+        "default": true
+      },
+      "forbiddenPatterns": {
+        "type": "array",
+        "title": "自定义禁用正则列表",
+        "description": "每行一条正则表达式；写入检查与工作区扫描均会应用这些规则。",
+        "default": [
+          "eval\\(",
+          "TODO\\(urgent\\)"
+        ],
+        "items": {
+          "type": "string"
+        }
+      },
+      "scanExtensions": {
+        "type": "string",
+        "title": "扫描文件扩展名",
+        "description": "逗号分隔的扩展名白名单，例如 .ts,.tsx,.js,.mjs,.py,.json",
+        "default": ".ts,.tsx,.js,.mjs,.py,.json,.md"
+      },
+      "maxFileSizeWarning": {
+        "type": "integer",
+        "title": "单文件体积告警阈值（字节）",
+        "description": "扫描时超过该字节数的源码文件会被标记为体积告警。",
+        "default": 20000,
+        "minimum": 1000,
+        "maximum": 65536
+      },
+      "autoSaveReportToLibrary": {
+        "type": "boolean",
+        "title": "审计后自动提议写入项目笔记",
+        "description": "运行 audit-report 命令后，通过宿主审批流提议保存到 files/code-guard-report.md。",
+        "default": false
+      }
+    }
+  }
+}
