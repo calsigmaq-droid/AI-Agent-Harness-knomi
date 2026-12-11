@@ -68,6 +68,7 @@ else {
         properties:kind==='folder'?['openDirectory']:kind==='skill'?['openFile']:['openFile','multiSelections'],
         ...(kind==='skill'?{filters:[{name:'Markdown',extensions:['md','markdown']}]}:{})})).filePaths,
       chooseFolder: async () => (await dialog.showOpenDialog(window!,{ title:text('选择工作区'), properties: ['openDirectory'] })).filePaths[0],
+      pickPluginDir: async () => (await dialog.showOpenDialog(window!,{ title:text('选择插件目录'), properties: ['openDirectory'] })).filePaths[0],
       openArchive: async () => (await dialog.showOpenDialog(window!,{ title:text('导入聊天记录'), properties: ['openFile'],
         filters: [{ name:text('聊天记录文件'), extensions: ['md','json'] }] })).filePaths[0],
       saveArchive: async (format,name) => (await dialog.showSaveDialog(window!,{ title:text('导出聊天记录'), defaultPath: name,
@@ -83,10 +84,15 @@ else {
     ipcMain.handle('knomi:act',(event,command: Command) => { trusted(event); return backend.act(command) })
     ipcMain.handle('knomi:library',event=>{trusted(event);return backend.library().view()})
     ipcMain.handle('knomi:note',(event,path:string)=>{trusted(event);return backend.library().read(path)})
+    ipcMain.handle('knomi:runPlugin',(event,id:string,target:string,args?:Record<string,unknown>,kind?:'command'|'tool')=>{
+      trusted(event)
+      return backend.runPlugin(id,target,args,kind)
+    })
     ipcMain.handle('knomi:pick',(event,kind:'files'|'folder')=>{trusted(event);if(!['files','folder'].includes(kind))throw new Error('无效附件类型');return backend.picked(kind)})
     ipcMain.handle('knomi:drop',(event,items)=>{trusted(event);return backend.dropped(items)})
     ipcMain.handle('knomi:browser',(event,action:BrowserAction)=>{trusted(event);return browser.action(action)})
     ipcMain.on('knomi:browserBounds',(event,bounds:DockBounds|null)=>{if(event.sender===window?.webContents&&event.senderFrame===event.sender.mainFrame&&event.senderFrame.url===sourceURL)browser.bounds(bounds)})
+    void backend.plugins.ensureStarted().then(()=>publish({kind:'refresh'})).catch(()=>{})
     timer=setInterval(()=>backend.schedules.tick(),1000)
     if (process.platform === 'darwin') Menu.setApplicationMenu(Menu.buildFromTemplate([
       { role: 'appMenu' },{ role: 'editMenu' },{ role: 'windowMenu' }
@@ -101,6 +107,6 @@ else {
     event.preventDefault()
     quitting = true
     clearInterval(timer)
-    void Promise.allSettled([backend.stop(),backend.schedules.stop()]).finally(() => { backend.store.close(); app.quit() })
+    void Promise.allSettled([backend.stop(),backend.schedules.stop(),backend.plugins.stopAll()]).finally(() => { backend.store.close(); app.quit() })
   })
 }

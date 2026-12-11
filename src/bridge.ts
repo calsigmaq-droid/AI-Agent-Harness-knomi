@@ -3,6 +3,7 @@ import type { HistoryScope, ImportMode } from './store.js'
 import type { Attachment,ContextInfo,LibraryView,Permission,Schedule,ScheduleInput,Skill } from './features.js'
 import type {AppSettings} from './preferences.js'
 import type {BrowserState, BrowserAction, DockBounds, PublicPage} from './web-types.js'
+import type { BundledPluginCandidate, PluginRunResult, PluginSummary } from './plugin-types.js'
 
 export interface Snapshot {
   profile: Profile
@@ -24,6 +25,8 @@ export interface Snapshot {
   permission:Permission
   collapsedTools:boolean
   skills:Skill[]
+  plugins: PluginSummary[]
+  bundledPlugins: BundledPluginCandidate[]
   schedules:Schedule[]
   context?:ContextInfo
   approval?: FileChange & { id: string }
@@ -48,6 +51,11 @@ export type Command =
   | { type:'send';text:string; attachments?:Attachment[];skill?:string }
   | { type:'permission';value:Permission } | {type:'collapseTools';value:boolean}
   | { type:'installSkill'|'importFile'|'revealLibrary'|'browser' } | { type:'removeSkill';id:string }
+  | { type: 'installPlugin'; path?: string; link?: boolean }
+  | { type: 'uninstallPlugin'; id: string }
+  | { type: 'togglePlugin'; id: string; enabled: boolean }
+  | { type: 'configurePlugin'; id: string; config: Record<string, unknown> }
+  | { type: 'reloadPlugins' }
   | { type:'saveSchedule';id?:string;task:ScheduleInput } | {type:'schedule';id:string;action:'run'|'delete'|'toggle'}
   | { type: 'saveModel'; config: ModelConfig }
   | { type: 'export'; scope: HistoryScope; message?: string; format: 'md' | 'json' }
@@ -65,6 +73,12 @@ export interface DesktopBridge {
   search(term: string): Promise<string[]>
   library():Promise<LibraryView>
   readNote(path:string):Promise<string>
+  runPlugin(
+    id: string,
+    target: string,
+    args?: Record<string, unknown>,
+    kind?: 'command' | 'tool'
+  ): Promise<PluginRunResult>
   pick(kind:'files'|'folder'):Promise<Attachment[]>
   dropped(files:File[]):Promise<Attachment[]>
   browser(action:BrowserAction):Promise<BrowserState>

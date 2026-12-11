@@ -22,9 +22,12 @@ import {defaults,updateSettings,type AppSettings} from './preferences.js'
 import {WebResearch} from './web.js'
 import type {PublicPage} from './web-types.js'
 import {appMessage,translate} from './locale.js'
+import { PluginManager } from './plugin-manager.js'
+import type { PluginHostContext, PluginRunResult } from './plugin-types.js'
 
 export interface DesktopIO {
   chooseFolder(): Promise<string | undefined>
+  pickPluginDir?(): Promise<string | undefined>
   openArchive(): Promise<string | undefined>
   saveArchive(format: 'md' | 'json', name: string): Promise<string | undefined>
   emit(event: DesktopEvent): void
@@ -51,16 +54,21 @@ export class Desktop {
   readonly store: Store
   readonly config: ConfigFile
   readonly skills:Skills
+  readonly plugins: PluginManager
   readonly schedules:Schedules
   private owner: string
   private flight?: ActiveTurn
   private pending?: Promise<void>
+  private manualApproval?: { change: FileChange & { id: string }; answer: (allow: boolean) => void }
   private traces=new Map<string,{owner:string;session:string;reply:Message;preview?:StepPreview}>()
+  private bundledPluginDirs: string[]
   constructor(readonly dir: string, private io: DesktopIO) {
     this.store = new Store(join(dir,'history.sqlite'))
     this.config = new ConfigFile(join(dir,'models.json'))
     this.owner = this.store.pref('profile','me')
     this.skills=new Skills(this.store)
+    this.plugins = new PluginManager(dir)
+    this.bundledPluginDirs = [join(import.meta.dirname, '..', 'plugins'), join(process.cwd(), 'plugins')]
     this.schedules=new Schedules(this.store,(task,signal)=>this.runScheduled(task,signal),()=>this.refresh())
   }
   private get selected() { return this.store.pref('selected/' + this.owner) }
@@ -145,10 +153,12 @@ export class Desktop {
     return { profiles, profile: profiles.find(p => p.id === this.owner)!, selected, messages:messages.map(m=>m.attachments?{...m,attachments:m.attachments.map(({data,...a})=>a)}:m),
       settings:this.settings,projects:this.projectPaths(sessions),projectAliases:this.projectAliases,foldedProjects:JSON.parse(this.store.pref('foldedProjects/'+this.owner,'[]')),
       permission:this.permission,collapsedTools:this.store.pref('toolsCollapsed')==='true',skills:this.skills.list(),
+      plugins: this.plugins.list(),
+      bundledPlugins: this.plugins.discoverBundled(this.bundledPluginDirs),
       schedules:this.schedules.all().filter(t=>t.owner===this.owner),context:JSON.parse(this.store.pref('context/'+this.owner+'/'+selected,'null'))??undefined,
       sessions, workspace: this.workspace, memory: this.store.memory(this.owner,this.workspace),
       model: this.selectedModel, models: this.config.read().models.map(({apiKey,...m}) => ({ ...m, hasKey: !!keyFor({...m,apiKey}) })),
-      configPath: this.config.path, busy: !!flight, liveTurns,approval: flight?.change }
+      configPath: this.config.path, busy: !!flight, liveTurns,approval: flight?.change ?? this.manualApproval?.change }
   }
   search(term: string) { return this.store.search(this.owner,term) }
   private refresh() { this.io.emit({ kind: 'refresh' }) }
@@ -215,7 +225,46 @@ export class Desktop {
     this.flight?.controller.abort()
     this.flight?.answer?.(false)
   }
-  async stop() { this.cancel(); await this.pending }
+  async stop() {
+    this.cancel()
+    this.manualApproval?.answer(false)
+    await this.pending
+  }
+  private pluginContext(signal?: AbortSignal): PluginHostContext {
+    const folder = this.workspace
+    const permission = this.permission
+    const approve = (change: FileChange) =>
+      permission === 'full' || (permission === 'assist' && change.scope === 'library')
+        ? Promise.resolve(true)
+        : new Promise<boolean>((resolve) => {
+            const id = randomUUID()
+            this.manualApproval = {
+              change: { ...change, id },
+              answer: (allow) => {
+                this.manualApproval = undefined
+                resolve(allow)
+                this.refresh()
+              }
+            }
+            this.refresh()
+          })
+    return {
+      workspace: folder ? new Workspace(folder, this.dir) : undefined,
+      library: folder ? new ProjectLibrary(this.dir, folder) : undefined,
+      approve,
+      signal,
+      language: this.settings.language
+    }
+  }
+  async runPlugin(
+    id: string,
+    target: string,
+    args: Record<string, unknown> = {},
+    kind: 'command' | 'tool' = 'command'
+  ): Promise<PluginRunResult> {
+    const controller = new AbortController()
+    return this.plugins.runCommand(id, target, args, this.pluginContext(controller.signal), kind)
+  }
   private targetSession(target: SessionTarget) {
     const session = target?.owner === this.owner && typeof target.id === 'string' ? this.store.session(this.owner, target.id) : undefined
     if (!session) throw new Error('未找到会话')
@@ -370,6 +419,30 @@ export class Desktop {
         return '已安装 '+this.skills.install(file,await readFile(file,'utf8')).name
       }
       case 'removeSkill':this.skills.remove(command.id);return 'Skill 已卸载'
+      case 'installPlugin': {
+        const chosen = command.path ?? (await this.io.pickPluginDir?.())
+        if (!chosen) return
+        const installed = await this.plugins.install(chosen, {
+          link: command.link,
+          enable: true,
+          ctx: this.pluginContext()
+        })
+        return '已安装插件 ' + installed.name
+      }
+      case 'uninstallPlugin':
+        await this.plugins.uninstall(command.id)
+        return '插件已卸载'
+      case 'togglePlugin': {
+        const updated = await this.plugins.setEnabled(command.id, command.enabled, this.pluginContext())
+        return updated.enabled ? '已启用插件 ' + updated.name : '已停用插件 ' + updated.name
+      }
+      case 'configurePlugin': {
+        const updated = await this.plugins.configure(command.id, command.config, this.pluginContext())
+        return '已保存插件配置 · ' + updated.name
+      }
+      case 'reloadPlugins':
+        await this.plugins.reload(this.pluginContext())
+        return '插件状态已刷新'
       case 'importFile': {
         const lib=this.library(),files=await this.io.pickFiles!('notes')
         for(const file of files) {
@@ -387,8 +460,15 @@ export class Desktop {
       case 'cancel': this.cancel(); break
       case 'approve': {
         const flight = this.flight
-        if (!flight?.change || flight.change.id !== command.id) throw new Error('修改请求已结束')
-        flight.answer?.(command.allow === true)
+        if (flight?.change && flight.change.id === command.id) {
+          flight.answer?.(command.allow === true)
+          break
+        }
+        if (this.manualApproval?.change.id === command.id) {
+          this.manualApproval.answer(command.allow === true)
+          break
+        }
+        throw new Error('修改请求已结束')
         break
       }
       default: throw new Error('未知操作')
@@ -433,6 +513,7 @@ export class Desktop {
     const contextKey='context/'+owner+'/'+session
     const prefs=this.settings
     this.pending = runAgent({ prompt, history, model, memory: this.store.memory(owner,folder),library,skill,attachments,
+      plugins: this.plugins,
       maxModelSteps:prefs.maxModelSteps,maxOutputTokens:prefs.maxOutputTokens,language:prefs.language,
       web:prefs.webAccess?new WebResearch(p=>{if(this.owner===owner&&this.selected===session){this.io.reader?.(p);this.io.emit({kind:'browserPage',page:p})}},()=>this.io.visibleURL?.()??''):undefined,
       context:JSON.parse(this.store.pref(contextKey,'null'))??undefined,...trace,
@@ -472,6 +553,7 @@ export class Desktop {
       if(task.skill&&!skill) throw new Error('任务使用的 Skill 已卸载')
       const prefs=this.settings
       await runAgent({prompt:task.prompt,history:[],model,skill,memory:this.store.memory(owner,task.workspace),signal,
+        plugins: this.plugins,
         maxModelSteps:prefs.maxModelSteps,maxOutputTokens:prefs.maxOutputTokens,language:prefs.language,web:prefs.webAccess?new WebResearch():undefined,
         workspace:task.workspace?new Workspace(task.workspace,this.dir):undefined,library:task.workspace?new ProjectLibrary(this.dir,task.workspace):undefined,
         approve:async change=>{

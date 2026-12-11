@@ -9,6 +9,7 @@ const bridge: DesktopBridge = {
   search: (term: string) => electron.ipcRenderer.invoke('knomi:search',term),
   library:()=>electron.ipcRenderer.invoke('knomi:library'),
   readNote:path=>electron.ipcRenderer.invoke('knomi:note',path),
+  runPlugin:(id,target,args,kind)=>electron.ipcRenderer.invoke('knomi:runPlugin',id,target,args,kind),
   pick:kind=>electron.ipcRenderer.invoke('knomi:pick',kind),
   dropped:async files=>{
     const inputs=[]

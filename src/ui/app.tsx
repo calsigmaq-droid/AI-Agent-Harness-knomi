@@ -15,7 +15,7 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { ArrowDownToLine, ArrowUp, BookOpen, Check, ChevronDown, ChevronRight, ChevronsUpDown, Code2, Copy, GitBranch,
   Database, FileCode2, FolderClosed, FolderOpen, FolderTree, HardDrive, MessageSquare, PanelLeft,
-  Plus, Search, Settings2, SlidersHorizontal, Square, Terminal, Waypoints, X,Layers,CalendarClock,Globe,FolderArchive,Paperclip,ShieldCheck,PanelBottomClose,PanelBottomOpen,Image as ImageIcon } from 'lucide-react'
+  Plus, Plug, Search, Settings2, SlidersHorizontal, Square, Terminal, Waypoints, X,Layers,CalendarClock,Globe,FolderArchive,Paperclip,ShieldCheck,PanelBottomClose,PanelBottomOpen,Image as ImageIcon } from 'lucide-react'
 import type { Command, Snapshot } from '../bridge.js'
 import { IconButton, leaf, Mark, Modal } from './controls.js'
 import type { Panel } from './controls.js'
@@ -24,6 +24,7 @@ import './styles.css'
 import {permissionNames} from '../features.js'
 import type {Permission,Skill,Attachment,LibraryView} from '../features.js'
 import {SkillsPage,TasksPage} from './manage.js'
+import {PluginsPage} from './plugins.js'
 import {FileNavigator,Inspector} from './project-view.js'
 
 const api = window.knomi
@@ -37,7 +38,7 @@ function App() {
   const closeRowMenu = useCallback(() => setRowMenu(undefined), [])
   const [notice,setNotice] = useState('')
   const [text,setText] = useState('')
-  const [page,setPage]=useState<'chat'|'skills'|'tasks'|'settings'>('chat')
+  const [page,setPage]=useState<'chat'|'skills'|'plugins'|'tasks'|'settings'>('chat')
   const [settingsTab,setSettingsTab]=useState<SettingsTab>('general'),[modelShortcut,setModelShortcut]=useState(false)
   const [skill,setSkill]=useState<Skill>(),[attachments,setAttachments]=useState<Attachment[]>([])
   const [addMenu,setAddMenu]=useState(false),[drag,setDrag]=useState(false)
@@ -162,6 +163,7 @@ function App() {
   const busy = state.busy || sending
   const selected = s.sessions.find(c => c.id === s.selected)
   const currentModel = s.models.find(m => m.id === s.model)?.model ?? ui("本地演示")
+  const activePlugins = s.plugins.filter(p => p.status === 'active')
   function settings(tab:SettingsTab,shortcut=false){showModels(false);setAddMenu(false);setPanel(undefined);setNotice('');setSettingsTab(tab);setModelShortcut(shortcut);setPage('settings')}
   function popup(next: Panel) { showModels(false); setNotice('');if(next==='models')settings('models',true);else setPanel(next) }
   async function send() {
@@ -254,6 +256,7 @@ function App() {
       <button aria-expanded={drawer==='graph'} onClick={()=>void openLibrary('graph')}><FileCode2/>{ui("项目知识图谱")}</button>
       <button aria-expanded={tree} onClick={()=>void openLibrary('tree')}><FolderArchive/>{ui("项目附加文件")}</button>
       <button onClick={()=>void act({type:'browser'})}><Globe/>{ui("浏览器")}</button>
+      <button disabled={busy} onClick={()=>setPage('plugins')}><Plug/>{ui("插件")}{activePlugins.length ? ` (${activePlugins.length})` : ''}</button>
       <button disabled={busy} onClick={()=>popup('models')}><Settings2/>{ui("配置模型")}</button></>}
       <IconButton label={s.collapsedTools?ui("展开快捷工具"):ui("折叠快捷工具")} aria-expanded={!s.collapsedTools} onClick={()=>{setTree(false);void act({type:'collapseTools',value:!s.collapsedTools})}}>{s.collapsedTools?<PanelBottomOpen/>:<PanelBottomClose/>}</IconButton>
     </div></div>
@@ -284,6 +287,7 @@ function App() {
         <button disabled={busy} onClick={() => popup('workspace')}><FolderClosed/>{ui("工作区")}</button>
         <button disabled={busy} onClick={() => popup('memory')}><BookOpen/>{ui("记忆")}</button>
         <button className={page==='skills'?'active':''} onClick={()=>setPage(page==='skills'?'chat':'skills')}><Layers/>Skills</button>
+        <button className={page==='plugins'?'active':''} onClick={()=>setPage(page==='plugins'?'chat':'plugins')}><Plug/>{ui("插件")}</button>
         <button className={page==='tasks'?'active':''} onClick={()=>setPage(page==='tasks'?'chat':'tasks')}><CalendarClock/>{ui("定时任务")}</button>
         <button disabled={busy} onClick={() => popup('data')}><Database/>{ui("聊天记录")}</button></nav>
       <div className="history"><button className="group-label" onClick={() => showPins(!pins)}>{ui("已置顶")}{pins ? <ChevronDown/> : <ChevronRight/>}</button>
@@ -304,11 +308,11 @@ function App() {
       {panes.separator('sidebarWidth')}</aside>}
     <main className="main">
       <div className="toolbar"><IconButton label={collapsed ? ui("展开侧栏") : ui("收起侧栏")} onClick={() => collapse(!collapsed)}><PanelLeft size={17}/></IconButton>
-        <button className="crumb" onClick={()=>setPage('chat')}>{collapsed ? 'knomi' : ui("工作台")}</button><ChevronRight size={12}/><span className="current-title">{page==='settings'?ui('设置'):page==='skills'?'Skills':page==='tasks'?ui("定时任务"):selected?.title ?? ui("新对话")}</span>
+        <button className="crumb" onClick={()=>setPage('chat')}>{collapsed ? 'knomi' : ui("工作台")}</button><ChevronRight size={12}/><span className="current-title">{page==='settings'?ui('设置'):page==='skills'?'Skills':page==='plugins'?ui("插件"):page==='tasks'?ui("定时任务"):selected?.title ?? ui("新对话")}</span>
         <div className="toolbar-end">{selected && <IconButton label={ui("导出当前会话")} disabled={busy} onClick={() => void act({ type: 'export',scope: 'session',format: 'md' })}><ArrowDownToLine size={17}/></IconButton>}
         <IconButton label={ui("打开模型设置")} disabled={busy} onClick={() => popup('models')}><Settings2 size={17}/></IconButton></div></div>
       {page==='settings'?<SettingsPage state={s} act={act} tab={settingsTab} setTab={tab=>{setSettingsTab(tab);setModelShortcut(false)}} close={()=>setPage('chat')} onModelSaved={()=>{if(modelShortcut)setPage('chat')}}/>:
-       page==='skills'?<SkillsPage state={s} act={act} useSkill={sk=>void useSkill(sk)}/>:page==='tasks'?<TasksPage state={s} act={act} open={async id=>{if(await act({type:'open',id}))setPage('chat')}}/>:
+       page==='skills'?<SkillsPage state={s} act={act} useSkill={sk=>void useSkill(sk)}/>:page==='plugins'?<PluginsPage state={s} act={act}/>:page==='tasks'?<TasksPage state={s} act={act} open={async id=>{if(await act({type:'open',id}))setPage('chat')}}/>:
       <div className={'workbench'+(drawer?' with-inspector':'')}><div className="chat-column">{!selected ? <section className="welcome"><div className="welcome-inner">
         <div className="greeting"><Mark large/><h1>{greeting}{language==='en'?', ':'，'}<span>{s.profile.name}</span></h1></div>
         {editor}{shortcuts}
